@@ -96,6 +96,35 @@ explicit call. Invalid input leaves the previous rates unchanged. Without initia
 modes raise ValueError. 
 
 
+Distance-precision initialization: init_distance_precision_modifiers(settings)
+----------------------------------------------------------------------------
+Call before landmark or fused inference, including when distance weighting is
+disabled. Supply the shared enable switch and all four numerical settings:
+
+    core.init_distance_precision_modifiers({
+        "enabled": True,
+        "position_ref_cm": 600.0,
+        "position_min_factor": 0.15,
+        "angle_ref_cm": 600.0,
+        "angle_min_factor": 0.15
+    })
+
+enabled must be a boolean. Reference distances must be finite positive numbers
+in centimeters. Minimum factors must be finite numbers in [0, 1]. Numeric
+strings and booleans are not accepted as numerical settings.
+
+Core has no default distance-precision settings. It validates the full request
+before replacing its independent copy and returns a separate copy. Invalid
+input leaves the active configuration unchanged. Call again to apply changes;
+mutating the input or returned dictionary has no effect on core. Learning
+rates, map, belief and timing are unaffected by this initialization.
+
+Missing initialization raises ValueError before any landmark/fused belief
+update. Motion-only inference does not require these settings. Applied values
+are returned in diagnostics.settings.distance_precision_modifiers; this is
+null for motion-only calls when no settings have been initialized.
+
+
 Request schema
 --------------
 The request is a pybind11/JSON-friendly dictionary:
@@ -333,13 +362,34 @@ step_core returns:
             "y_hat": ...,
             "landmark_terms": [...],
             "landmark_prediction_gc": {...},
-            "settings": {"learning_rates": {...}, ...}
+            "settings": {"learning_rates": {...}, "distance_precision_modifiers": {...}, ...}
         }
     }
 
 landmark_terms contains actual per-observation associations, used_for_update,
 skip_reason for rejected/orientation observations, and (for applied updates)
-precision, jacobian, jt_p_eps, mu_dot_contribution and free_energy_contribution.
+precision_position, precision_angle, jacobian, jt_p_eps, mu_dot_contribution and
+free_energy_contribution. The former scalar precision field is replaced by these
+two precisions: x/y sensory residuals use precision_position; bearing uses
+precision_angle. These weights act before the Jacobian, so each can contribute to
+robot x, y and heading corrections.
+
+Landmark distance weighting uses the predicted RCS range d, with independent
+position and bearing modifiers:
+    rho_position = max(position_min_factor, 1 / (1 + (d / position_ref_cm)^2))
+    rho_angle = max(angle_min_factor, 1 / (1 + (d / angle_ref_cm)^2))
+    P = PI_CAM * diag(rho_position, rho_position, rho_angle)
+    correction = J^T P eps
+    reported landmark free energy = eps^T P eps
+
+The simulator initializes both reference distances to 600.0 cm and both minimum
+factors to 0.15, preserving the original scalar weighting. The initialized
+enabled switch controls both; when false, both modifiers are 1.0. Applied
+settings are exposed in diagnostics.settings.distance_precision_modifiers.
+Use init_distance_precision_modifiers rather than assigning core globals.
+The shared PI_CAM and six learning rates are unchanged. Association scoring
+and its position-only gate do not use these weights.
+
 landmark_prediction_gc is the GC used to predict landmarks after the motion
 update. No UI reimplementation is needed to obtain those terms. settings records the
 precisions, gains and association gate used for this call. Outputs contain
@@ -355,7 +405,8 @@ and use it as the next request's belief_fcs_gc.
 C++ / pybind11 integration sketch
 ---------------------------------
 Initialize Python once at program startup, import the module once, and cache
-the step_core function. Initialize the map and six learning rates before stepping.
+the step_core function. Initialize the map, six learning rates and distance
+precision modifiers before landmark/fused stepping.
 Repeat the relevant initialization call when changing them. Do not initialize
 Python every control tick.
 
@@ -374,6 +425,13 @@ Conceptual example:
     loc.attr("init_landmarks")(landmark_profile);
     // Profile name and six rates loaded from the robot configuration, as shown above.
     loc.attr("init_learning_rates")(learning_rate_values);
+    py::dict distance_precision_modifiers;
+    distance_precision_modifiers["enabled"] = true;
+    distance_precision_modifiers["position_ref_cm"] = 600.0;
+    distance_precision_modifiers["position_min_factor"] = 0.15;
+    distance_precision_modifiers["angle_ref_cm"] = 600.0;
+    distance_precision_modifiers["angle_min_factor"] = 0.15;
+    loc.attr("init_distance_precision_modifiers")(distance_precision_modifiers);
     py::object step_core = loc.attr("step_core");
 
     py::dict request;
@@ -392,6 +450,7 @@ Runtime responsibilities
 ------------------------
 C++ should:
     - Supply the field map through init_landmarks and all six rates through init_learning_rates.
+    - Supply distance weighting through init_distance_precision_modifiers before landmark/fused inference.
     - Own the real-time loop.
     - Read sensors.
     - Maintain previous/current frame timestamps.

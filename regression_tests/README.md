@@ -83,3 +83,13 @@ The simulator adapter is checked for reinitialization only when rates change.
 Core has no hardcoded rate defaults or `CORE_SETTING_DEFAULTS` snapshot.
 The learning-rate request also requires a string `profile` name. Tests verify
 that changing this reference label changes diagnostics only, not inference.
+
+## Distance-precision initialization boundary
+
+Call `init_distance_precision_modifiers` with `enabled` and the four position/
+angle reference-distance and minimum-factor settings before landmark or fused
+inference. Tests cover copied inputs/outputs, explicit reload, invalid-input
+atomicity, initialization before state mutation, independent position/bearing
+weighting, and simulator initialization/reload only when settings change.
+Frozen cases retain 600 cm reference distances and 0.15 minimum factors for
+both components; the historical baseline file is unchanged.

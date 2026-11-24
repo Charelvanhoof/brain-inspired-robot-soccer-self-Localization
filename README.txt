@@ -76,6 +76,19 @@ python ".\brain_inspired_localization_simulator.py"
   - `NO`: apply no distance weighting to landmark precision.
   Switching this option reapplies the selected frequency's preset, including
   its learning rates, replacing any manual adjustments to those settings.
+  Position (landmark x/y) and angle (bearing) precision have independent
+  distance settings: DISTANCE_PRECISION_POSITION_REF_CM / MIN_FACTOR and
+  DISTANCE_PRECISION_ANGLE_REF_CM / MIN_FACTOR. Both reference distances are
+  initially 600 cm and both minimum factors 0.15. The shared toggle controls
+  both modifiers. They weight sensory errors before the Jacobian, rather than
+  scaling robot position and heading updates separately.
+  The simulator supplies them through core.init_distance_precision_modifiers
+  at startup and whenever the settings change, using the same pattern as the
+  learning-rate initialization. Standalone callers must initialize distance
+  precision before landmark/fused inference; core has no built-in defaults.
+  Edit the four DPM fields below the learning-rate fields using Enter, Tab,
+  or clicking outside the field to apply. Reference distances must be positive;
+  minimum factors must be between 0 and 1. Invalid edits restore the prior value.
 - Use `LM PROFILE` to select a complete setup from the simulator, e.g.
   `9 unique`, `9 ambiguous`, `2 ambiguous` or `9 unique +1 orientation far`.
   The list includes 1/2/3/5/9-point setups and 9+1 near/far setups for both modes.

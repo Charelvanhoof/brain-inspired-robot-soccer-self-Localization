@@ -19,10 +19,6 @@ MOTION_ONLY_ALGORITHM_NAME = "motion only"
 FUSED_MOTION_LANDMARK_ALGORITHM_NAME = "motion+landmark"
 ACTIVE_ALGORITHM_NAME = FUSED_MOTION_LANDMARK_ALGORITHM_NAME
 
-PRECISION_DISTANCE_MODIFIER_ENABLED = True
-DISTANCE_PRECISION_REF_CM = 600.0
-DISTANCE_PRECISION_MIN_FACTOR = 0.15
-
 LANDMARK_ASSOCIATION_GATE_CM = 1000.0
 LANDMARK_MAP = []
 LANDMARK_POINT_IDS = ()
@@ -31,6 +27,7 @@ LANDMARK_METADATA = {}
 
 ACTIVE_LANDMARK_SCENARIO_PROFILE_NAME = None
 LEARNING_RATES = None
+DISTANCE_PRECISION_MODIFIERS = None
 
 # =========================
 # INITIALIZATION
@@ -77,6 +74,53 @@ def _require_learning_rates():
     if LEARNING_RATES is None:
         raise ValueError("Call init_learning_rates(learning_rates) before inference")
     return LEARNING_RATES
+
+
+def init_distance_precision_modifiers(settings):
+    # Input:
+    #   settings: enabled boolean and position/angle ref_cm and min_factor values.
+    # Output:
+    #   independent dictionary of the applied distance-precision settings.
+    # Function:
+    #   validate and copy the complete request before replacing active settings;
+    #   leave landmarks, learning rates, belief, and timing unchanged.
+    global DISTANCE_PRECISION_MODIFIERS
+    names = ("position_ref_cm", "position_min_factor", "angle_ref_cm", "angle_min_factor")
+
+    # Validate the complete shape and shared enable switch.
+    if not isinstance(settings, dict) or set(settings) != {"enabled", *names}:
+        raise ValueError("distance precision modifiers must contain exactly: enabled, " + ", ".join(names))
+    if not isinstance(settings["enabled"], bool):
+        raise ValueError("distance precision enabled must be a boolean")
+    applied = {"enabled": settings["enabled"]}
+
+    # Reference distances must be positive; precision floors are in [0, 1].
+    for name in names:
+        value = settings[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{name} must be a finite number")
+        try:
+            value = float(value)
+        except OverflowError:
+            raise ValueError(f"{name} must be a finite number") from None
+        if not math.isfinite(value):
+            raise ValueError(f"{name} must be a finite number")
+        if name.endswith("ref_cm") and value <= 0.0:
+            raise ValueError(f"{name} must be positive")
+        if name.endswith("min_factor") and not 0.0 <= value <= 1.0:
+            raise ValueError(f"{name} must be between 0 and 1")
+        applied[name] = value
+
+    # Apply atomically and return a separate copy.
+    DISTANCE_PRECISION_MODIFIERS = applied
+    return applied.copy()
+
+
+def _require_distance_precision_modifiers():
+    """Return initialized precision settings before any landmark state update."""
+    if DISTANCE_PRECISION_MODIFIERS is None:
+        raise ValueError("Call init_distance_precision_modifiers(settings) before landmark inference")
+    return DISTANCE_PRECISION_MODIFIERS
 
 
 def init_landmarks(profile):
@@ -326,24 +370,33 @@ def motion_inference_step(belief_fcs_gc, y_motion_obs, step_dt_s=DT):
     return motion_terms, free_energy
 
 
-def precision_distance_modifier(pred_obs):
+def precision_distance_modifiers(pred_obs):
     # Input:
     #   pred_obs: predicted landmark observation in RCS with x_rcs_cm, y_rcs_cm
     # Output:
-    #   multiplicative precision modifier based on predicted landmark distance
+    #   (position_modifier, angle_modifier), based on predicted landmark distance
     # Function:
-    #   reduces precision for farther landmarks based on predicted range
+    #   weights landmark x/y and bearing evidence independently by predicted range
     #   range_cm = sqrt(x_rcs_cm^2 + y_rcs_cm^2)
     #   modifier = max(min_factor, 1 / (1 + (range_cm / ref_cm)^2))
-    #   if disabled, landmark precision returns 1.0 (no modifier applied)
-    if not PRECISION_DISTANCE_MODIFIER_ENABLED:
-        return 1.0
+    #   each modifier uses its own ref_cm and min_factor; disabled returns (1, 1)
+    settings = _require_distance_precision_modifiers()
+    if not settings["enabled"]:
+        return 1.0, 1.0
 
+    # Calculate the common predicted landmark range in RCS.
     range_cm = math.hypot(pred_obs["x_rcs_cm"], pred_obs["y_rcs_cm"])
-    range_ratio = range_cm / DISTANCE_PRECISION_REF_CM if DISTANCE_PRECISION_REF_CM > 0.0 else 0.0
-    modifier = 1.0 / (1.0 + range_ratio * range_ratio)
-    modifier = max(DISTANCE_PRECISION_MIN_FACTOR, modifier)
-    return modifier
+
+    # Position precision weights the x/y sensory residuals.
+    position_ratio = range_cm / settings["position_ref_cm"]
+    position_modifier = max(settings["position_min_factor"],
+                            1.0 / (1.0 + position_ratio * position_ratio))
+
+    # Angle precision weights the bearing residual, before the Jacobian.
+    angle_ratio = range_cm / settings["angle_ref_cm"]
+    angle_modifier = max(settings["angle_min_factor"],
+                         1.0 / (1.0 + angle_ratio * angle_ratio))
+    return position_modifier, angle_modifier
 
 def landmark_fcs_2_rcs(robot_fcs_gc, x_cm, y_cm):
     # Input:
@@ -536,23 +589,27 @@ def landmark_jacobian_fcs_2_rcs(robot_fcs_gc, x_cm, y_cm):
     return J
 
 
-def JT_P_eps_single(J, eps, precision=None):
+def JT_P_eps_single(J, eps, precision_position=None, precision_angle=None):
     # Input:
     #   J: Jacobian matrix of the sensory mapping for one landmark
     #   eps: sensory prediction error vector [ex, ey, ea]
-    #   precision: scalar precision weight for this landmark contribution
+    #   precision_position: precision for landmark x/y residuals
+    #   precision_angle: precision for the landmark bearing residual
     # Output:
     #   contribution to the belief update [gx, gy, gt]
     # Function:
-    #   computes J^T P eps for a single landmark
+    #   computes J^T P eps with P = diag(precision_position, precision_position, precision_angle)
     #   converts one landmark's weighted sensory prediction error into an
     #   update contribution for robot x, y, and theta
-    if precision is None:
-        precision = PI_CAM
+    if precision_position is None:
+        precision_position = PI_CAM
+    if precision_angle is None:
+        precision_angle = PI_CAM
 
-    we0 = precision * eps[0]
-    we1 = precision * eps[1]
-    we2 = precision * eps[2]
+    # Weight the sensory residuals, then project them to robot x/y/theta.
+    we0 = precision_position * eps[0]
+    we1 = precision_position * eps[1]
+    we2 = precision_angle * eps[2]
     gx = J[0][0] * we0 + J[1][0] * we1 + J[2][0] * we2
     gy = J[0][1] * we0 + J[1][1] * we1 + J[2][1] * we2
     gt = J[0][2] * we0 + J[1][2] * we1 + J[2][2] * we2
@@ -717,6 +774,7 @@ def landmark_inference_step(belief_fcs_gc, y_obs_map, step_dt_s=DT, diagnostics=
     lr_theta = rates["landmark_theta"]
     if ACTIVE_LANDMARK_SCENARIO_PROFILE_NAME is None:
         raise ValueError("Call init_landmarks(profile) before landmark inference")
+    _require_distance_precision_modifiers()
 
     belief_x_cm, belief_y_cm, belief_theta_rad = gc_2_scalar(belief_fcs_gc)
 
@@ -753,18 +811,23 @@ def landmark_inference_step(belief_fcs_gc, y_obs_map, step_dt_s=DT, diagnostics=
         # calculate the jacobian
         landmark_x, landmark_y = LANDMARKS[lid]
         J = landmark_jacobian_fcs_2_rcs(belief_fcs_gc, landmark_x, landmark_y)
-        # calculate the precision distance modifier
-        precision = PI_CAM * precision_distance_modifier(yhat_map[lid])
+        # Calculate independent position/bearing precisions in sensory coordinates.
+        position_modifier, angle_modifier = precision_distance_modifiers(yhat_map[lid])
+        precision_position = PI_CAM * position_modifier
+        precision_angle = PI_CAM * angle_modifier
         # calculate J^T*P*eps for a single landmark
-        g = JT_P_eps_single(J, eps, precision)
-        term.update(used_for_update=True, precision=precision, jacobian=J,
+        g = JT_P_eps_single(J, eps, precision_position, precision_angle)
+        # Use the same diagonal precision for the free-energy contribution.
+        energy = precision_position * (eps[0] * eps[0] + eps[1] * eps[1]) + precision_angle * eps[2] * eps[2]
+        term.update(used_for_update=True, precision_position=precision_position,
+                    precision_angle=precision_angle, jacobian=J,
                     jt_p_eps=g, mu_dot_contribution=[lr_xy * g[0], lr_xy * g[1], lr_theta * g[2]],
-                    free_energy_contribution=precision * sum(value * value for value in eps))
+                    free_energy_contribution=energy)
         mu_dot[0] += lr_xy * g[0]
         mu_dot[1] += lr_xy * g[1]
         mu_dot[2] += lr_theta * g[2]
         # Calculate the Free energy contribution
-        free_energy += precision * (eps[0] * eps[0] + eps[1] * eps[1] + eps[2] * eps[2])
+        free_energy += energy
 
     # Euler forward update rule mu(t+dt) = mu(t) + dt * mu_dot
     scalar_2_gc(
@@ -938,6 +1001,8 @@ def inference_step_from_observations(
     _require_learning_rates()
     if algorithm_uses_landmarks(algorithm_name) and ACTIVE_LANDMARK_SCENARIO_PROFILE_NAME is None:
         raise ValueError("Call init_landmarks(profile) before landmark inference")
+    if algorithm_uses_landmarks(algorithm_name):
+        _require_distance_precision_modifiers()
     free_energy = 0.0
     y_obs_map = calculate_angle(obs_list_to_map(landmark_observations_rcs or []))
     yhat_map = obs_list_to_map(landmarks_fcs_2_rcs(belief_fcs_gc, LANDMARKS))
@@ -982,9 +1047,8 @@ def inference_step_from_observations(
         "settings": {
             "learning_rates": LEARNING_RATES.copy(),
             "PI_CAM": PI_CAM, "PI_ODO": PI_ODO, "PI_IMU": PI_IMU,
-            "PRECISION_DISTANCE_MODIFIER_ENABLED": PRECISION_DISTANCE_MODIFIER_ENABLED,
-            "DISTANCE_PRECISION_REF_CM": DISTANCE_PRECISION_REF_CM,
-            "DISTANCE_PRECISION_MIN_FACTOR": DISTANCE_PRECISION_MIN_FACTOR,
+            "distance_precision_modifiers": (DISTANCE_PRECISION_MODIFIERS.copy()
+                                             if DISTANCE_PRECISION_MODIFIERS is not None else None),
             "LANDMARK_ASSOCIATION_GATE_CM": LANDMARK_ASSOCIATION_GATE_CM,
         },
     }

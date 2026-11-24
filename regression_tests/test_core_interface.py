@@ -36,6 +36,10 @@ class CoreInterfaceTests(unittest.TestCase):
             "motion_acceleration_xy": 40.0, "motion_acceleration_theta": 40.0,
         }
         core.init_learning_rates(self.learning_rates)
+        self.distance_precision_modifiers = dict(enabled=True, position_ref_cm=600.0,
+                                                position_min_factor=0.15, angle_ref_cm=600.0,
+                                                angle_min_factor=0.15)
+        core.init_distance_precision_modifiers(self.distance_precision_modifiers)
         core.init_landmarks({"profile": "test-map", "landmarks": self.landmarks})
 
     def request(self):
@@ -85,6 +89,7 @@ class CoreInterfaceTests(unittest.TestCase):
         reference = deepcopy(response)
         response["belief_fcs_gc"]["x"][0] = 999
         response["diagnostics"]["settings"]["learning_rates"]["landmark_xy"] = 999
+        response["diagnostics"]["settings"]["distance_precision_modifiers"]["angle_ref_cm"] = 999
         response["diagnostics"]["landmark_terms"][0]["eps"][0] = 999
         self.assertEqual(core.step_core(request), reference)
         self.assertEqual(core.LEARNING_RATES["landmark_xy"], 1.6)
@@ -144,6 +149,69 @@ class CoreInterfaceTests(unittest.TestCase):
                 core.init_learning_rates(supplied)
             self.assertEqual(core.LEARNING_RATES, self.learning_rates)
             self.assertEqual(core.step_core(self.request()), reference)
+
+    def test_distance_precision_initialization_copies_data_and_preserves_other_state(self):
+        supplied = self.distance_precision_modifiers.copy()
+        request = self.request()
+        original_request = deepcopy(request)
+        original_map = deepcopy(core.LANDMARK_MAP)
+        original_rates = core.LEARNING_RATES.copy()
+        result = core.init_distance_precision_modifiers(supplied)
+        self.assertEqual(result, supplied)
+        reference = core.step_core(request)
+        supplied["angle_ref_cm"] = 1200.0
+        result["position_min_factor"] = 0.9
+        self.assertEqual(core.step_core(request), reference)
+        core.init_distance_precision_modifiers(supplied)
+        self.assertEqual(core.DISTANCE_PRECISION_MODIFIERS, supplied)
+        self.assertEqual(core.step_core(request)["diagnostics"]["settings"]["distance_precision_modifiers"], supplied)
+        self.assertNotEqual(core.step_core(request)["belief_fcs_gc"], reference["belief_fcs_gc"])
+        self.assertEqual(core.LANDMARK_MAP, original_map)
+        self.assertEqual(core.LEARNING_RATES, original_rates)
+        self.assertEqual(request, original_request)
+
+    def test_invalid_distance_precision_settings_preserve_active_configuration(self):
+        reference = core.step_core(self.request())
+        invalid = [None, {}, {**self.distance_precision_modifiers, "extra": 1}]
+        for name in self.distance_precision_modifiers:
+            missing = self.distance_precision_modifiers.copy()
+            del missing[name]
+            invalid.append(missing)
+            if name == "enabled":
+                values = (None, 0, 1, "true", [])
+            else:
+                values = (None, True, "600", math.nan, math.inf, -1, 10 ** 1000)
+                values += (0,) if name.endswith("ref_cm") else (1.1,)
+            invalid.extend({**self.distance_precision_modifiers, name: value} for value in values)
+        for supplied in invalid:
+            with self.subTest(supplied=supplied), self.assertRaises(ValueError):
+                core.init_distance_precision_modifiers(supplied)
+            self.assertEqual(core.DISTANCE_PRECISION_MODIFIERS, self.distance_precision_modifiers)
+            self.assertEqual(core.step_core(self.request()), reference)
+        for floor in (0, 1):
+            settings = {**self.distance_precision_modifiers, "position_min_factor": floor, "angle_min_factor": floor}
+            self.assertEqual(core.init_distance_precision_modifiers(settings), settings)
+
+    def test_landmark_modes_require_distance_precision_initialization_before_mutation(self):
+        request = self.request()
+        request["belief_fcs_gc"]["x"][1] = 10
+        with patch.object(core, "DISTANCE_PRECISION_MODIFIERS", None):
+            for algorithm in ("landmark only", "motion+landmark"):
+                request["algorithm_name"] = algorithm
+                original = deepcopy(request["belief_fcs_gc"])
+                with self.subTest(algorithm=algorithm), self.assertRaisesRegex(ValueError, "init_distance_precision_modifiers"):
+                    core.step_core(request)
+                with self.assertRaisesRegex(ValueError, "init_distance_precision_modifiers"):
+                    core.inference_step_from_observations(
+                        request["belief_fcs_gc"], motion_observation=request["motion_observation"],
+                        algorithm_name=algorithm, step_dt_s=0.025)
+                self.assertEqual(request["belief_fcs_gc"], original)
+            with self.assertRaisesRegex(ValueError, "init_distance_precision_modifiers"):
+                core.landmark_inference_step(request["belief_fcs_gc"], {})
+            with self.assertRaisesRegex(ValueError, "init_distance_precision_modifiers"):
+                core.precision_distance_modifiers(dict(x_rcs_cm=600, y_rcs_cm=0))
+            request["algorithm_name"] = "motion only"
+            self.assertIsNone(core.step_core(request)["diagnostics"]["settings"]["distance_precision_modifiers"])
 
     def test_learning_rate_profile_is_only_a_reference_label(self):
         supplied = self.learning_rates.copy()
@@ -279,6 +347,51 @@ class CoreInterfaceTests(unittest.TestCase):
         self.assertEqual(diagnostics["timestamp"], request["timestamp"])
         self.assertEqual(diagnostics["step_dt_s"], 0.025)
 
+    def test_distance_precision_modifiers_have_independent_ranges_and_floors(self):
+        settings = {**self.distance_precision_modifiers, "angle_ref_cm": 1200.0, "angle_min_factor": 0.3}
+        core.init_distance_precision_modifiers(settings)
+        for distance, expected in ((0, (1.0, 1.0)), (600, (0.5, 0.8)),
+                                   (1200, (0.2, 0.5)), (6000, (0.15, 0.3))):
+            observation = dict(x_rcs_cm=distance, y_rcs_cm=0)
+            with self.subTest(distance=distance):
+                self.assertEqual(core.precision_distance_modifiers(observation), expected)
+        core.init_distance_precision_modifiers({**settings, "enabled": False})
+        self.assertEqual(core.precision_distance_modifiers(observation), (1.0, 1.0))
+
+    def test_split_precisions_weight_sensory_errors_before_the_jacobian(self):
+        core.init_landmarks({"profile": "one landmark", "landmarks": [
+            dict(name="target", type="pose", x_cm=600, y_cm=0)]})
+        request = dict(timestamp="one frame", step_dt_s=0.025, algorithm_name="landmark only",
+                       belief_fcs_gc=core.make_robot_gc_state(),
+                       landmark_observations_rcs=[dict(name="target", x_rcs_cm=600, y_rcs_cm=60)])
+        bearing_error = math.atan2(60, 600)
+        for position_ref, angle_ref, position_precision, angle_precision in (
+                (600, 600, 1.0, 1.0), (600, 1200, 1.0, 1.6), (1200, 600, 1.6, 1.0)):
+            with self.subTest(position_ref=position_ref, angle_ref=angle_ref), patch.object(core, "PI_CAM", 2.0):
+                core.init_distance_precision_modifiers({**self.distance_precision_modifiers,
+                                                       "position_ref_cm": position_ref, "angle_ref_cm": angle_ref})
+                response = core.step_core(request)
+                diagnostics = response["diagnostics"]
+                term, = diagnostics["landmark_terms"]
+                self.assertEqual(term["precision_position"], position_precision)
+                self.assertEqual(term["precision_angle"], angle_precision)
+                # At this pose J = [[-1,0,0], [0,-1,-600], [0,-1/600,-1]].
+                expected_g = [0.0, -position_precision * 60 - angle_precision * bearing_error / 600,
+                              -position_precision * 36000 - angle_precision * bearing_error]
+                for actual, expected in zip(term["jt_p_eps"], expected_g):
+                    self.assertAlmostEqual(actual, expected)
+                expected_energy = position_precision * 3600 + angle_precision * bearing_error ** 2
+                self.assertAlmostEqual(term["free_energy_contribution"], expected_energy)
+                self.assertAlmostEqual(diagnostics["landmark_free_energy"], expected_energy)
+                for index, axis in enumerate(("x", "y", "theta")):
+                    rate = self.learning_rates["landmark_theta" if axis == "theta" else "landmark_xy"]
+                    expected = request["step_dt_s"] * rate * expected_g[index]
+                    if axis == "theta":
+                        expected = core.wrap_rad(expected)
+                    self.assertAlmostEqual(response["belief_fcs_gc"][axis][0], expected)
+                self.assertEqual(diagnostics["settings"]["distance_precision_modifiers"]["position_ref_cm"], position_ref)
+                self.assertEqual(diagnostics["settings"]["distance_precision_modifiers"]["angle_ref_cm"], angle_ref)
+
     def test_required_timestamp_positive_dt_and_finite_inputs(self):
         request = self.request()
         request["timestamp"] = None
@@ -328,8 +441,11 @@ class CoreInterfaceTests(unittest.TestCase):
                 mapped = regression.profile_for_case(case)["landmarks"]
                 core.init_learning_rates({"profile": "frozen regression", **{name: regression.SETTINGS[setting]
                                           for name, setting in regression.LEARNING_RATE_SETTINGS.items()}})
+                core.init_distance_precision_modifiers({name: regression.SETTINGS[setting]
+                                                       for name, setting in regression.DISTANCE_PRECISION_SETTINGS.items()})
                 settings = {key: value for key, value in regression.SETTINGS.items()
-                            if key != "DT" and key not in regression.LEARNING_RATE_SETTINGS.values()}
+                            if key != "DT" and key not in regression.LEARNING_RATE_SETTINGS.values()
+                            and key not in regression.DISTANCE_PRECISION_SETTINGS.values()}
                 profile = regression.profile_for_case(case)
                 core.init_landmarks({"profile": profile["name"], "landmarks": profile["landmarks"]})
                 for name, value in settings.items():

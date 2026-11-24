@@ -30,16 +30,23 @@ SETTINGS = dict(DT=0.025, PI_CAM=1.0, PI_ODO=1.0, PI_IMU=1.0,
                 MOTION_LR_VEL_XY=4.0, MOTION_LR_VEL_THETA=4.0,
                 MOTION_LR_ACC_XY=40.0, MOTION_LR_ACC_THETA=40.0,
                 PRECISION_DISTANCE_MODIFIER_ENABLED=True,
-                DISTANCE_PRECISION_REF_CM=600.0, DISTANCE_PRECISION_MIN_FACTOR=0.15,
+                DISTANCE_PRECISION_POSITION_REF_CM=600.0, DISTANCE_PRECISION_POSITION_MIN_FACTOR=0.15,
+                DISTANCE_PRECISION_ANGLE_REF_CM=600.0, DISTANCE_PRECISION_ANGLE_MIN_FACTOR=0.15,
                 LANDMARK_ASSOCIATION_GATE_CM=1000.0)
 LEARNING_RATE_SETTINGS = {
     "landmark_xy": "LR_XY", "landmark_theta": "LR_ANGLE",
     "motion_velocity_xy": "MOTION_LR_VEL_XY", "motion_velocity_theta": "MOTION_LR_VEL_THETA",
     "motion_acceleration_xy": "MOTION_LR_ACC_XY", "motion_acceleration_theta": "MOTION_LR_ACC_THETA",
 }
-CORE_STATE_NAMES = ("LEARNING_RATES", "PI_CAM", "PI_ODO", "PI_IMU",
-                    "PRECISION_DISTANCE_MODIFIER_ENABLED", "DISTANCE_PRECISION_REF_CM",
-                    "DISTANCE_PRECISION_MIN_FACTOR", "LANDMARK_ASSOCIATION_GATE_CM",
+DISTANCE_PRECISION_SETTINGS = {
+    "enabled": "PRECISION_DISTANCE_MODIFIER_ENABLED",
+    "position_ref_cm": "DISTANCE_PRECISION_POSITION_REF_CM",
+    "position_min_factor": "DISTANCE_PRECISION_POSITION_MIN_FACTOR",
+    "angle_ref_cm": "DISTANCE_PRECISION_ANGLE_REF_CM",
+    "angle_min_factor": "DISTANCE_PRECISION_ANGLE_MIN_FACTOR",
+}
+CORE_STATE_NAMES = ("LEARNING_RATES", "DISTANCE_PRECISION_MODIFIERS", "PI_CAM", "PI_ODO", "PI_IMU",
+                    "LANDMARK_ASSOCIATION_GATE_CM",
                     "LANDMARK_MAP", "LANDMARK_POINT_IDS", "LANDMARKS", "LANDMARK_METADATA",
                     "ACTIVE_LANDMARK_SCENARIO_PROFILE_NAME")
 
@@ -82,8 +89,10 @@ def configured(module, scenario):
         stack.enter_context(patch.multiple(core, **deepcopy({name: getattr(core, name) for name in names})))
         landmarks = profile["landmarks"]
         core.init_learning_rates({"profile": "frozen regression", **{name: SETTINGS[setting] for name, setting in LEARNING_RATE_SETTINGS.items()}})
+        core.init_distance_precision_modifiers({name: SETTINGS[setting] for name, setting in DISTANCE_PRECISION_SETTINGS.items()})
         settings = {name: value for name, value in SETTINGS.items()
-                    if name != "DT" and name not in LEARNING_RATE_SETTINGS.values()}
+                    if name != "DT" and name not in LEARNING_RATE_SETTINGS.values()
+                    and name not in DISTANCE_PRECISION_SETTINGS.values()}
         core.init_landmarks({"profile": profile["name"], "landmarks": profile["landmarks"]})
         for name, value in settings.items():
             setattr(core, name, value)
@@ -527,8 +536,16 @@ class LocalizationRegressionTests(unittest.TestCase):
             self.assert_close(result, expected)
 
     def test_saved_observations_match_current_simulator(self):
-        # The unchanged historical baseline records the removed neutral weight.
-        self.assertEqual(self.data["settings"], {**SETTINGS, "ANGLE_WEIGHT": 1.0})
+        # Compare the split settings to the unchanged historical scalar settings.
+        settings = dict(SETTINGS)
+        for component in ("POSITION", "ANGLE"):
+            self.assertEqual(settings.pop(f"DISTANCE_PRECISION_{component}_REF_CM"),
+                             self.data["settings"]["DISTANCE_PRECISION_REF_CM"])
+            self.assertEqual(settings.pop(f"DISTANCE_PRECISION_{component}_MIN_FACTOR"),
+                             self.data["settings"]["DISTANCE_PRECISION_MIN_FACTOR"])
+        self.assertEqual(self.data["settings"], {**settings, "ANGLE_WEIGHT": 1.0,
+                                               "DISTANCE_PRECISION_REF_CM": 600.0,
+                                               "DISTANCE_PRECISION_MIN_FACTOR": 0.15})
         self.assertEqual(self.data["sensors"], SENSORS)
         for case in self.data["scenarios"]:
             if case["name"] == "gated_rejected_outlier":
@@ -626,9 +643,139 @@ class OrientationTrackingTests(unittest.TestCase):
                                     for detail in analysis["details"]))
                 diagnostics = sim.simulation_step_from_observations(
                     belief, list(analysis["y_obs"].values()), None, "landmark only", sim.DT)["diagnostics"]
-                self.assertAlmostEqual(sum(detail["precision"] * (detail["ex"] ** 2 + detail["ey"] ** 2
-                                                                  + detail["ea"] ** 2)
+                self.assertAlmostEqual(sum(detail["precision_position"] * (detail["ex"] ** 2 + detail["ey"] ** 2)
+                                           + detail["precision_angle"] * detail["ea"] ** 2
                                            for detail in analysis["details"]), diagnostics["free_energy"])
+
+
+class SplitDistancePrecisionTests(unittest.TestCase):
+    def test_switching_gui_fields_applies_edits_to_core_and_export(self):
+        import tempfile
+        from types import SimpleNamespace
+
+        if getattr(sim.pygame, "_is_stub", False):
+            self.skipTest("pygame is required for GUI event replay")
+        pygame = sim.pygame
+        boxes, displayed, buttons, saved, applied = {}, {}, {}, [], []
+        draw_box, draw_button = sim.draw_input_box, sim.draw_button
+        export, step_core = sim.export_demo_tracking_dataset, core.step_core
+        phase = 0
+
+        def record_box(screen, rect, text, font, active, suffix="cm"):
+            for label in ("DPM pos min", "DPM ang min"):
+                if text.startswith(label + " "):
+                    boxes[label], displayed[label] = rect.copy(), text
+            return draw_box(screen, rect, text, font, active, suffix)
+
+        def record_button(screen, rect, text, *args, **kwargs):
+            buttons[text] = rect.copy()
+            return draw_button(screen, rect, text, *args, **kwargs)
+
+        def record_step(request):
+            response = step_core(request)
+            applied.append(response["diagnostics"]["settings"]["distance_precision_modifiers"])
+            return response
+
+        def record_export(*args, **kwargs):
+            result = export(*args, **kwargs)
+            saved.append(json.loads(Path(result["json_path"]).read_text(encoding="utf-8")))
+            return result
+
+        def click(rect):
+            return pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=rect.center)
+
+        def events():
+            nonlocal phase
+            phase += 1
+            if phase == 1:
+                return []  # Draw once to obtain the actual control rectangles.
+            if phase == 2:
+                return [click(boxes["DPM ang min"]), pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1, unicode="1")]
+            if phase == 3:
+                # Switch fields without Enter/Tab, then start the export by clicking.
+                return [click(boxes["DPM pos min"]), pygame.event.Event(pygame.KEYDOWN, key=pygame.K_0, unicode="0")]
+            if phase == 4:
+                return [click(buttons["P-2hrs"])]
+            self.assertEqual(phase, 5)
+            return [pygame.event.Event(pygame.QUIT)]
+
+        with configured(sim, dict(association="Gated nearest", profile="9")), \
+             configured(core, dict(association="Gated nearest", profile="9")), \
+             tempfile.TemporaryDirectory(prefix="gui-distance-precision-") as directory, \
+             patch.dict("os.environ", {"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"}), \
+             patch("os.getcwd", return_value=directory), \
+             patch.object(pygame.display, "Info", return_value=SimpleNamespace(current_w=1600, current_h=1000)), \
+             patch.object(pygame.event, "get", side_effect=events), \
+             patch.object(sim, "draw_input_box", side_effect=record_box), \
+             patch.object(sim, "draw_button", side_effect=record_button), \
+             patch.object(sim, "export_demo_tracking_dataset", side_effect=record_export), \
+             patch.object(core, "step_core", side_effect=record_step), \
+             patch.object(sim, "PAPER_VISIBILITY_STRESS_DURATION_S", 0.025), \
+             patch.object(sim.plt, "pause"):
+            try:
+                sim.main()
+                self.assertEqual(displayed["DPM ang min"], "DPM ang min 1")
+                self.assertEqual(displayed["DPM pos min"], "DPM pos min 0")
+                self.assertEqual(len(saved), 1)
+                self.assertEqual(saved[0]["settings"]["distance_precision_angle_min_factor"], applied[-1]["angle_min_factor"])
+                self.assertEqual(saved[0]["settings"]["distance_precision_position_min_factor"], applied[-1]["position_min_factor"])
+                self.assertEqual(saved[0]["settings"]["distance_precision_angle_min_factor"], 1.0)
+                self.assertEqual(saved[0]["settings"]["distance_precision_position_min_factor"], 0.0)
+                self.assertEqual(applied[-1]["angle_min_factor"], 1.0)
+                self.assertEqual(applied[-1]["position_min_factor"], 0.0)
+            finally:
+                pygame.quit()
+
+    def test_simulator_initializes_distance_precision_once_and_reloads_changes(self):
+        with configured(sim, dict(association="Unique ID", profile="9")), \
+             patch.object(core, "DISTANCE_PRECISION_MODIFIERS", None), \
+             patch.object(core, "init_distance_precision_modifiers", wraps=core.init_distance_precision_modifiers) as initialize:
+            sim.ensure_simulation_core_configuration()  # Also called by GUI startup.
+            initialize.assert_called_once_with(sim.simulation_distance_precision_modifiers())
+            robots = {"actual": sim.make_robot_gc_state(200, -100, 0.25),
+                      "belief": sim.make_robot_gc_state(220, -115, 0.3)}
+            sim.simulation_inference_step(robots)
+            sim.simulation_inference_step(robots)
+            self.assertEqual(initialize.call_count, 1)
+            for name, value in (("DISTANCE_PRECISION_POSITION_REF_CM", 300.0),
+                                ("DISTANCE_PRECISION_POSITION_MIN_FACTOR", 0.2),
+                                ("DISTANCE_PRECISION_ANGLE_REF_CM", 1200.0),
+                                ("DISTANCE_PRECISION_ANGLE_MIN_FACTOR", 0.4),
+                                ("PRECISION_DISTANCE_MODIFIER_ENABLED", False)):
+                with self.subTest(setting=name), patch.object(sim, name, value):
+                    before = initialize.call_count
+                    sim.simulation_inference_step(robots)
+                    self.assertEqual(initialize.call_count, before + 1)
+                    initialize.assert_called_with(sim.simulation_distance_precision_modifiers())
+                    sim.simulation_inference_step(robots)
+                    self.assertEqual(initialize.call_count, before + 1)
+
+    def test_simulator_supplies_split_settings_and_preserves_analysis_precisions(self):
+        with configured(sim, dict(association="Unique ID", profile="9")), patch.multiple(
+                sim, DISTANCE_PRECISION_POSITION_REF_CM=300.0,
+                DISTANCE_PRECISION_POSITION_MIN_FACTOR=0.2,
+                DISTANCE_PRECISION_ANGLE_REF_CM=1200.0,
+                DISTANCE_PRECISION_ANGLE_MIN_FACTOR=0.4):
+            actual = sim.make_robot_gc_state(200, -100, 0.25)
+            belief = sim.make_robot_gc_state(220, -115, 0.3)
+            observations, ground_truth = sim.simulation_sense_landmarks(
+                actual, sim.active_simulation_landmarks(), return_ground_truth=True)
+            diagnostics = sim.simulation_step_from_observations(
+                belief, observations, None, "landmark only", sim.DT)["diagnostics"]
+            settings = sim.experiment_settings("landmark only")
+            for component in ("POSITION", "ANGLE"):
+                for suffix in ("REF_CM", "MIN_FACTOR"):
+                    name = f"DISTANCE_PRECISION_{component}_{suffix}"
+                    key = f"{component}_{suffix}".lower()
+                    self.assertEqual(diagnostics["settings"]["distance_precision_modifiers"][key], getattr(sim, name))
+                    self.assertEqual(settings[name.lower()], getattr(sim, name))
+            analysis = sim.landmark_analysis_data(actual, belief, diagnostics, ground_truth)
+            used = {term["obs_id"]: term for term in diagnostics["landmark_terms"] if term["used_for_update"]}
+            self.assertTrue(used)
+            self.assertTrue(any(term["precision_position"] != term["precision_angle"] for term in used.values()))
+            for detail in analysis["details"]:
+                for name in ("precision_position", "precision_angle"):
+                    self.assertEqual(detail[name], used[detail["obs_id"]][name])
 
 
 class RecognitionNameTests(unittest.TestCase):

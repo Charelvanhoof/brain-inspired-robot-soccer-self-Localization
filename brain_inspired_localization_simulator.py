@@ -104,8 +104,10 @@ MOTION_ONLY_ALGORITHM_NAME = "motion only"
 FUSED_MOTION_LANDMARK_ALGORITHM_NAME = "motion+landmark"
 ACTIVE_ALGORITHM_NAME = FUSED_MOTION_LANDMARK_ALGORITHM_NAME
 LANDMARK_ASSOCIATION_GATE_CM = 1000.0
-DISTANCE_PRECISION_REF_CM = 600.0
-DISTANCE_PRECISION_MIN_FACTOR = 0.15
+DISTANCE_PRECISION_POSITION_REF_CM = 600.0
+DISTANCE_PRECISION_POSITION_MIN_FACTOR = 0.15
+DISTANCE_PRECISION_ANGLE_REF_CM = 600.0
+DISTANCE_PRECISION_ANGLE_MIN_FACTOR = 0.15
 PRECISION_DISTANCE_MODIFIER_ENABLED = True
 REALTIME_UI_FPS = 60
 MAX_REALTIME_SIM_STEPS_PER_FRAME = 120
@@ -472,6 +474,14 @@ def set_motion_lr_acc_theta(value: float):
     MOTION_LR_ACC_THETA = max(0.0, float(value))
 
 
+def set_distance_precision_modifier(name, value):
+    """Validate a GUI edit through core before changing the simulator setting."""
+    settings = simulation_distance_precision_modifiers()
+    settings[name] = float(value)
+    applied = core.init_distance_precision_modifiers(settings)
+    globals()[f"DISTANCE_PRECISION_{name.upper()}"] = applied[name]
+
+
 def set_simulation_frequency(frequency_name):
     """Set the global timestep from execution frequency, independently of tuning."""
     set_dt(1.0 / SIMULATION_FREQUENCIES_HZ[frequency_name])
@@ -551,6 +561,17 @@ def simulation_learning_rates():
     }
 
 
+def simulation_distance_precision_modifiers():
+    """Snapshot the simulator precision settings in the core initialization format."""
+    return {
+        "enabled": PRECISION_DISTANCE_MODIFIER_ENABLED,
+        "position_ref_cm": DISTANCE_PRECISION_POSITION_REF_CM,
+        "position_min_factor": DISTANCE_PRECISION_POSITION_MIN_FACTOR,
+        "angle_ref_cm": DISTANCE_PRECISION_ANGLE_REF_CM,
+        "angle_min_factor": DISTANCE_PRECISION_ANGLE_MIN_FACTOR,
+    }
+
+
 def ensure_simulation_core_configuration():
     profile = active_landmark_scenario_profile()
     if core.ACTIVE_LANDMARK_SCENARIO_PROFILE_NAME != profile["name"]:
@@ -558,10 +579,11 @@ def ensure_simulation_core_configuration():
     learning_rates = simulation_learning_rates()
     if core.LEARNING_RATES != learning_rates:
         core.init_learning_rates(learning_rates)
+    distance_precision_modifiers = simulation_distance_precision_modifiers()
+    if core.DISTANCE_PRECISION_MODIFIERS != distance_precision_modifiers:
+        core.init_distance_precision_modifiers(distance_precision_modifiers)
     # Existing sensor/internal controls remain separate from learning-rate setup.
-    for name in ("PI_CAM", "PI_ODO", "PI_IMU",
-                 "PRECISION_DISTANCE_MODIFIER_ENABLED", "DISTANCE_PRECISION_REF_CM",
-                 "DISTANCE_PRECISION_MIN_FACTOR", "LANDMARK_ASSOCIATION_GATE_CM"):
+    for name in ("PI_CAM", "PI_ODO", "PI_IMU", "LANDMARK_ASSOCIATION_GATE_CM"):
         setattr(core, name, globals()[name])
 
 
@@ -1095,6 +1117,10 @@ def experiment_settings(algorithm_name):
         "precision_odo": PI_ODO,
         "precision_imu": PI_IMU,
         "precision_distance_modifier_enabled": PRECISION_DISTANCE_MODIFIER_ENABLED,
+        "distance_precision_position_ref_cm": DISTANCE_PRECISION_POSITION_REF_CM,
+        "distance_precision_position_min_factor": DISTANCE_PRECISION_POSITION_MIN_FACTOR,
+        "distance_precision_angle_ref_cm": DISTANCE_PRECISION_ANGLE_REF_CM,
+        "distance_precision_angle_min_factor": DISTANCE_PRECISION_ANGLE_MIN_FACTOR,
         "precision_label": precision_label_for_algorithm(algorithm_name, PI_CAM),
         "dt": DT,
         "learning_rate": gain_for_algorithm(algorithm_name),
@@ -3303,7 +3329,8 @@ def landmark_analysis_data(actual_fcs_gc, belief_fcs_gc, diagnostics=None, groun
             "ex": ex,
             "ey": ey,
             "ea": ea,
-            "precision": association["precision"],
+            "precision_position": association["precision_position"],
+            "precision_angle": association["precision_angle"],
             "range_cm": math.hypot(yhat_map[lid]["x_rcs_cm"], yhat_map[lid]["y_rcs_cm"]),
             "error_mag": error_mag,
             "association_error_cm": association["position_error_cm"],
@@ -5000,6 +5027,42 @@ def main():
             "getter": lambda: MOTION_LR_ACC_THETA,
             "setter": set_motion_lr_acc_theta,
         },
+        "dpm_position_ref": {
+            "text": format_display_value(DISTANCE_PRECISION_POSITION_REF_CM),
+            "active": False,
+            "replace_on_type": False,
+            "suffix": "cm",
+            "label": "DPM pos ref",
+            "getter": lambda: DISTANCE_PRECISION_POSITION_REF_CM,
+            "setter": lambda value: set_distance_precision_modifier("position_ref_cm", value),
+        },
+        "dpm_position_min": {
+            "text": format_display_value(DISTANCE_PRECISION_POSITION_MIN_FACTOR),
+            "active": False,
+            "replace_on_type": False,
+            "suffix": "",
+            "label": "DPM pos min",
+            "getter": lambda: DISTANCE_PRECISION_POSITION_MIN_FACTOR,
+            "setter": lambda value: set_distance_precision_modifier("position_min_factor", value),
+        },
+        "dpm_angle_ref": {
+            "text": format_display_value(DISTANCE_PRECISION_ANGLE_REF_CM),
+            "active": False,
+            "replace_on_type": False,
+            "suffix": "cm",
+            "label": "DPM ang ref",
+            "getter": lambda: DISTANCE_PRECISION_ANGLE_REF_CM,
+            "setter": lambda value: set_distance_precision_modifier("angle_ref_cm", value),
+        },
+        "dpm_angle_min": {
+            "text": format_display_value(DISTANCE_PRECISION_ANGLE_MIN_FACTOR),
+            "active": False,
+            "replace_on_type": False,
+            "suffix": "",
+            "label": "DPM ang min",
+            "getter": lambda: DISTANCE_PRECISION_ANGLE_MIN_FACTOR,
+            "setter": lambda value: set_distance_precision_modifier("angle_min_factor", value),
+        },
     }
 
     halfL = FIELD_LENGTH_CM / 2
@@ -5103,6 +5166,11 @@ def main():
     motion_lr_vel_theta_input_rect = pygame.Rect(settings_x, lr_fields_y + 3 * (btn_h + row_gap), settings_w, btn_h)
     motion_lr_acc_xy_input_rect = pygame.Rect(settings_x, lr_fields_y + 4 * (btn_h + row_gap), settings_w, btn_h)
     motion_lr_acc_theta_input_rect = pygame.Rect(settings_x, lr_fields_y + 5 * (btn_h + row_gap), settings_w, btn_h)
+    dpm_fields_y = motion_lr_acc_theta_input_rect.bottom + row_gap
+    dpm_position_ref_input_rect = pygame.Rect(settings_x, dpm_fields_y, settings_w, btn_h)
+    dpm_position_min_input_rect = pygame.Rect(settings_x, dpm_fields_y + 1 * (btn_h + row_gap), settings_w, btn_h)
+    dpm_angle_ref_input_rect = pygame.Rect(settings_x, dpm_fields_y + 2 * (btn_h + row_gap), settings_w, btn_h)
+    dpm_angle_min_input_rect = pygame.Rect(settings_x, dpm_fields_y + 3 * (btn_h + row_gap), settings_w, btn_h)
 
     field_rects = {
         "landmark_noise": landmark_noise_input_rect,
@@ -5119,6 +5187,10 @@ def main():
         "motion_lr_vel_theta": motion_lr_vel_theta_input_rect,
         "motion_lr_acc_xy": motion_lr_acc_xy_input_rect,
         "motion_lr_acc_theta": motion_lr_acc_theta_input_rect,
+        "dpm_position_ref": dpm_position_ref_input_rect,
+        "dpm_position_min": dpm_position_min_input_rect,
+        "dpm_angle_ref": dpm_angle_ref_input_rect,
+        "dpm_angle_min": dpm_angle_min_input_rect,
     }
     tooltip_delay_ms = 600
     tooltip_state = {"key": None, "since_ms": 0}
@@ -5167,6 +5239,26 @@ def main():
             "precision_distance_modifier",
             precision_distance_toggle_btn,
             lambda: f"Distance-based landmark precision modifier is {'ON' if PRECISION_DISTANCE_MODIFIER_ENABLED else 'OFF'}",
+        ),
+        (
+            "dpm_position_ref",
+            dpm_position_ref_input_rect,
+            "Position precision reference distance in cm (>0); larger values retain more x/y confidence at long range",
+        ),
+        (
+            "dpm_position_min",
+            dpm_position_min_input_rect,
+            "Minimum distance precision factor for landmark x/y observations (0 to 1)",
+        ),
+        (
+            "dpm_angle_ref",
+            dpm_angle_ref_input_rect,
+            "Bearing precision reference distance in cm (>0); larger values retain more angle confidence at long range",
+        ),
+        (
+            "dpm_angle_min",
+            dpm_angle_min_input_rect,
+            "Minimum distance precision factor for landmark bearing observations (0 to 1)",
         ),
         (
             "reset_belief",
@@ -5319,11 +5411,13 @@ def main():
             reset_input_field(name)
             return
         try:
-            value = max(0.0, float(text))
+            value = float(text)
+            if not name.startswith("dpm_"):
+                value = max(0.0, value)
+            field["setter"](value)
         except ValueError:
             reset_input_field(name)
             return
-        field["setter"](value)
         reset_input_field(name)
 
     def run_demo_step_experiment(algorithm_name, max_steps, callback_interval=20):
@@ -5565,6 +5659,10 @@ def main():
         draw_input_box(screen, motion_lr_vel_theta_input_rect, f"LR vel a {input_fields['motion_lr_vel_theta']['text']}", font_ui, input_fields["motion_lr_vel_theta"]["active"], input_fields["motion_lr_vel_theta"]["suffix"])
         draw_input_box(screen, motion_lr_acc_xy_input_rect, f"LR acc xy {input_fields['motion_lr_acc_xy']['text']}", font_ui, input_fields["motion_lr_acc_xy"]["active"], input_fields["motion_lr_acc_xy"]["suffix"])
         draw_input_box(screen, motion_lr_acc_theta_input_rect, f"LR acc a {input_fields['motion_lr_acc_theta']['text']}", font_ui, input_fields["motion_lr_acc_theta"]["active"], input_fields["motion_lr_acc_theta"]["suffix"])
+        draw_input_box(screen, dpm_position_ref_input_rect, f"DPM pos ref {input_fields['dpm_position_ref']['text']}", font_ui, input_fields["dpm_position_ref"]["active"], input_fields["dpm_position_ref"]["suffix"])
+        draw_input_box(screen, dpm_position_min_input_rect, f"DPM pos min {input_fields['dpm_position_min']['text']}", font_ui, input_fields["dpm_position_min"]["active"], input_fields["dpm_position_min"]["suffix"])
+        draw_input_box(screen, dpm_angle_ref_input_rect, f"DPM ang ref {input_fields['dpm_angle_ref']['text']}", font_ui, input_fields["dpm_angle_ref"]["active"], input_fields["dpm_angle_ref"]["suffix"])
+        draw_input_box(screen, dpm_angle_min_input_rect, f"DPM ang min {input_fields['dpm_angle_min']['text']}", font_ui, input_fields["dpm_angle_min"]["active"], input_fields["dpm_angle_min"]["suffix"])
 
         pygame.draw.rect(screen, (15, 15, 15), pygame.Rect(world_w, 0, panel_w, win_h))
         draw_button(screen, quit_btn, "QUIT", font_b, (150, 40, 40), (255, 255, 255))
@@ -5792,12 +5890,15 @@ def main():
                         if rect.collidepoint(mx, my):
                             clicked_input = name
                             break
+                    current_input = active_input_name()
                     if clicked_input is not None:
+                        # Apply the previous edit before switching to another field.
+                        if current_input is not None and current_input != clicked_input:
+                            apply_input_field(current_input)
                         deactivate_all_inputs()
                         input_fields[clicked_input]["active"] = True
                         input_fields[clicked_input]["replace_on_type"] = True
                         continue
-                    current_input = active_input_name()
                     if current_input is not None:
                         apply_input_field(current_input)
                         deactivate_all_inputs()
