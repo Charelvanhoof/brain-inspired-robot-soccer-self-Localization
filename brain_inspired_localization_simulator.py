@@ -99,7 +99,6 @@ CONV_REQUIRED_SEQUENTIAL_HITS = 5
 DEFAULT_ANGLE_LR = 2.20325e-05
 LR_XY = 2.0
 LR_ANGLE = DEFAULT_ANGLE_LR
-ANGLE_WEIGHT = 1.0
 LANDMARK_ONLY_ALGORITHM_NAME = "landmark only"
 MOTION_ONLY_ALGORITHM_NAME = "motion only"
 FUSED_MOTION_LANDMARK_ALGORITHM_NAME = "motion+landmark"
@@ -560,7 +559,7 @@ def ensure_simulation_core_configuration():
     if core.LEARNING_RATES != learning_rates:
         core.init_learning_rates(learning_rates)
     # Existing sensor/internal controls remain separate from learning-rate setup.
-    for name in ("PI_CAM", "PI_ODO", "PI_IMU", "ANGLE_WEIGHT",
+    for name in ("PI_CAM", "PI_ODO", "PI_IMU",
                  "PRECISION_DISTANCE_MODIFIER_ENABLED", "DISTANCE_PRECISION_REF_CM",
                  "DISTANCE_PRECISION_MIN_FACTOR", "LANDMARK_ASSOCIATION_GATE_CM"):
         setattr(core, name, globals()[name])
@@ -3285,7 +3284,7 @@ def landmark_analysis_data(actual_fcs_gc, belief_fcs_gc, diagnostics=None, groun
         )
         ex = association["eps"][0]
         ey = association["eps"][1]
-        ea = association["eps"][2] / ANGLE_WEIGHT if ANGLE_WEIGHT != 0.0 else 0.0
+        ea = association["eps"][2]
         obs_fcs = rcs_to_fcs(prediction_gc, y_obs_map[obs_id])
         pred_fcs = rcs_to_fcs(prediction_gc, yhat_map[lid])
         contrib = association["jt_p_eps"]

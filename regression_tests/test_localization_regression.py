@@ -26,7 +26,7 @@ spec.loader.exec_module(sim)
 
 # Pin actual numeric settings, rather than inheriting import/GUI defaults.
 SETTINGS = dict(DT=0.025, PI_CAM=1.0, PI_ODO=1.0, PI_IMU=1.0,
-                LR_XY=1.6, LR_ANGLE=2.20325e-05 * 0.8, ANGLE_WEIGHT=1.0,
+                LR_XY=1.6, LR_ANGLE=2.20325e-05 * 0.8,
                 MOTION_LR_VEL_XY=4.0, MOTION_LR_VEL_THETA=4.0,
                 MOTION_LR_ACC_XY=40.0, MOTION_LR_ACC_THETA=40.0,
                 PRECISION_DISTANCE_MODIFIER_ENABLED=True,
@@ -37,7 +37,7 @@ LEARNING_RATE_SETTINGS = {
     "motion_velocity_xy": "MOTION_LR_VEL_XY", "motion_velocity_theta": "MOTION_LR_VEL_THETA",
     "motion_acceleration_xy": "MOTION_LR_ACC_XY", "motion_acceleration_theta": "MOTION_LR_ACC_THETA",
 }
-CORE_STATE_NAMES = ("LEARNING_RATES", "PI_CAM", "PI_ODO", "PI_IMU", "ANGLE_WEIGHT",
+CORE_STATE_NAMES = ("LEARNING_RATES", "PI_CAM", "PI_ODO", "PI_IMU",
                     "PRECISION_DISTANCE_MODIFIER_ENABLED", "DISTANCE_PRECISION_REF_CM",
                     "DISTANCE_PRECISION_MIN_FACTOR", "LANDMARK_ASSOCIATION_GATE_CM",
                     "LANDMARK_MAP", "LANDMARK_POINT_IDS", "LANDMARKS", "LANDMARK_METADATA",
@@ -527,7 +527,8 @@ class LocalizationRegressionTests(unittest.TestCase):
             self.assert_close(result, expected)
 
     def test_saved_observations_match_current_simulator(self):
-        self.assertEqual(self.data["settings"], SETTINGS)
+        # The unchanged historical baseline records the removed neutral weight.
+        self.assertEqual(self.data["settings"], {**SETTINGS, "ANGLE_WEIGHT": 1.0})
         self.assertEqual(self.data["sensors"], SENSORS)
         for case in self.data["scenarios"]:
             if case["name"] == "gated_rejected_outlier":
@@ -626,7 +627,7 @@ class OrientationTrackingTests(unittest.TestCase):
                 diagnostics = sim.simulation_step_from_observations(
                     belief, list(analysis["y_obs"].values()), None, "landmark only", sim.DT)["diagnostics"]
                 self.assertAlmostEqual(sum(detail["precision"] * (detail["ex"] ** 2 + detail["ey"] ** 2
-                                                                  + (sim.ANGLE_WEIGHT * detail["ea"]) ** 2)
+                                                                  + detail["ea"] ** 2)
                                            for detail in analysis["details"]), diagnostics["free_energy"])
 
 

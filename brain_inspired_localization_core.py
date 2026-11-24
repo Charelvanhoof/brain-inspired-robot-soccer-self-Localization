@@ -13,7 +13,6 @@ from collections import Counter
 GENERALIZED_COORDINATE_ORDER = 2
 DT = 0.020
 PI_CAM = PI_ODO = PI_IMU = 1.0
-ANGLE_WEIGHT = 1.0
 
 LANDMARK_ONLY_ALGORITHM_NAME = "landmark only"
 MOTION_ONLY_ALGORITHM_NAME = "motion only"
@@ -609,8 +608,7 @@ def landmark_prediction_error(y_obs, yhat):
     ex = y_obs["x_rcs_cm"] - yhat["x_rcs_cm"]
     ey = y_obs["y_rcs_cm"] - yhat["y_rcs_cm"]
     ea = wrap_rad(y_obs["angle_rad"] - yhat["angle_rad"])
-    # Angle_weight can be used to normalize the angle error to the same scale as the position errors.
-    eps = [ex, ey, ANGLE_WEIGHT * ea]
+    eps = [ex, ey, ea]
     position_error_cm = math.hypot(ex, ey)
     error_score = math.sqrt(eps[0] * eps[0] + eps[1] * eps[1] + eps[2] * eps[2])
     return eps, position_error_cm, error_score
@@ -984,7 +982,6 @@ def inference_step_from_observations(
         "settings": {
             "learning_rates": LEARNING_RATES.copy(),
             "PI_CAM": PI_CAM, "PI_ODO": PI_ODO, "PI_IMU": PI_IMU,
-            "ANGLE_WEIGHT": ANGLE_WEIGHT,
             "PRECISION_DISTANCE_MODIFIER_ENABLED": PRECISION_DISTANCE_MODIFIER_ENABLED,
             "DISTANCE_PRECISION_REF_CM": DISTANCE_PRECISION_REF_CM,
             "DISTANCE_PRECISION_MIN_FACTOR": DISTANCE_PRECISION_MIN_FACTOR,
