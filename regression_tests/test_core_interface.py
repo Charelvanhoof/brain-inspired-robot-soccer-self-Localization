@@ -42,6 +42,43 @@ class CoreInterfaceTests(unittest.TestCase):
         core.init_distance_precision_modifiers(self.distance_precision_modifiers)
         core.init_landmarks({"profile": "test-map", "landmarks": self.landmarks})
 
+    def test_json_initialization_delegates_and_matches_dictionary_calls(self):
+        cases = (
+            ("init_landmarks", {"profile": "field caf\u00e9", "landmarks": self.landmarks}),
+            ("init_learning_rates", {**self.learning_rates, "landmark_xy": 0.25}),
+            ("init_distance_precision_modifiers", {**self.distance_precision_modifiers, "enabled": False}),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "caller chosen name.json"
+            for name, supplied in cases:
+                with self.subTest(name=name):
+                    expected = getattr(core, name)(supplied)
+                    reference = core.step_core(self.request())
+                    path.write_text(json.dumps(supplied, ensure_ascii=False), encoding="utf-8")
+                    with patch.object(core, name, wraps=getattr(core, name)) as initialize:
+                        result = getattr(core, name + "_from_json")(str(path))
+                    initialize.assert_called_once_with(supplied)
+                    self.assertEqual(result, expected)
+                    self.assertEqual(core.step_core(self.request()), reference)
+
+    def test_json_initialization_failures_preserve_configuration(self):
+        from regression_tests.test_localization_regression import CORE_STATE_NAMES
+        reference = deepcopy({name: getattr(core, name) for name in CORE_STATE_NAMES})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            for name in ("init_landmarks", "init_learning_rates", "init_distance_precision_modifiers"):
+                initialize = getattr(core, name + "_from_json")
+                for contents, error in ((None, FileNotFoundError), ("{", json.JSONDecodeError),
+                                        ("{}", ValueError), ("[]", ValueError)):
+                    with self.subTest(name=name, contents=contents):
+                        if contents is not None:
+                            path.write_text(contents, encoding="utf-8")
+                        with self.assertRaises(error):
+                            initialize(path)
+                        self.assertEqual({key: getattr(core, key) for key in CORE_STATE_NAMES}, reference)
+                        if path.exists():
+                            path.unlink()
+
     def request(self):
         actual = core.make_robot_gc_state(10, -20, 0.25)
         observations = [{"name": row["name"], "x_rcs_cm": row["x_rcs_cm"], "y_rcs_cm": row["y_rcs_cm"]}

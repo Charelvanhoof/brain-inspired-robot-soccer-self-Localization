@@ -1,6 +1,7 @@
 # Code for the core Robot_Soccer_Self_Localization_with_Active_Inference
 # This code runs on the robot to execute the localization algorithm.
 
+import json
 import math
 from copy import deepcopy
 from collections import Counter
@@ -69,6 +70,12 @@ def init_learning_rates(learning_rates):
     return applied.copy()
 
 
+def init_learning_rates_from_json(path):
+    """Read a caller-selected UTF-8 JSON file and delegate to init_learning_rates."""
+    with open(path, encoding="utf-8") as file:
+        return init_learning_rates(json.load(file))
+
+
 def _require_learning_rates():
     """Return initialized rates before any inference state is updated."""
     if LEARNING_RATES is None:
@@ -114,6 +121,12 @@ def init_distance_precision_modifiers(settings):
     # Apply atomically and return a separate copy.
     DISTANCE_PRECISION_MODIFIERS = applied
     return applied.copy()
+
+
+def init_distance_precision_modifiers_from_json(path):
+    """Read a caller-selected UTF-8 JSON file and delegate to init_distance_precision_modifiers."""
+    with open(path, encoding="utf-8") as file:
+        return init_distance_precision_modifiers(json.load(file))
 
 
 def _require_distance_precision_modifiers():
@@ -166,6 +179,12 @@ def init_landmarks(profile):
                            for key, landmark in zip(point_ids, landmarks)},
     )
     return {"profile": profile["profile"], "landmark_count": len(landmarks)}
+
+
+def init_landmarks_from_json(path):
+    """Read a caller-selected UTF-8 JSON file and delegate to init_landmarks."""
+    with open(path, encoding="utf-8") as file:
+        return init_landmarks(json.load(file))
 
 
 # =========================

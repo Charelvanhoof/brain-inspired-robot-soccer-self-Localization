@@ -24,9 +24,10 @@ For real robot integration, import:
     brain_inspired_localization_core
 
 brain_inspired_localization_core.py is the single algorithm implementation.
-It imports only the standard library, with no pygame, matplotlib, simulator or
-map-file reads. Core has no built-in field map or profile catalog. The caller
-supplies its selected field map through init_landmarks(profile) before stepping.
+It imports only the standard library, with no pygame, matplotlib or simulator.
+Core has no built-in field map or profile catalog. The caller supplies its selected
+field map through init_landmarks(profile) or init_landmarks_from_json(path) before
+stepping. Files are read only on explicit calls to the JSON initialization wrappers.
 
 
 Landmark initialization: init_landmarks(profile)
@@ -123,6 +124,82 @@ Missing initialization raises ValueError before any landmark/fused belief
 update. Motion-only inference does not require these settings. Applied values
 are returned in diagnostics.settings.distance_precision_modifiers; this is
 null for motion-only calls when no settings have been initialized.
+
+
+Initialization from JSON files
+------------------------------
+Each dictionary-based init has a thin file-reading companion:
+
+    core.init_landmarks_from_json(path)
+    core.init_learning_rates_from_json(path)
+    core.init_distance_precision_modifiers_from_json(path)
+
+path is a string or path-like object (for example pathlib.Path), including the
+filename. The caller chooses the name and location; there is no prescribed folder,
+filename, or automatic profile selection. Relative paths resolve against the
+process's current working directory. Absolute paths are also accepted.
+
+Each wrapper opens the file as UTF-8, reads one JSON object, and passes it directly
+to the corresponding dictionary init. Validation, state updates, and return values
+are exactly those of that init, as described above. There is no extra enclosing
+configuration object and no merging with defaults or previously applied settings.
+
+Landmarks JSON structure (coordinates are FCS centimeters):
+
+    {
+        "profile": "example_field",
+        "landmarks": [
+            {"name": "corner", "type": "pose", "x_cm": 900, "y_cm": 600},
+            {"name": "center_circle", "type": "pose", "x_cm": 0, "y_cm": 0}
+        ]
+    }
+
+profile must be a string. landmarks must be a list, which may be empty. Each record
+requires name (string), type ("pose" or "orientation"), and finite x_cm/y_cm
+coordinates. Repeated landmark names are allowed.
+
+Learning rates JSON structure (illustrative values, not built-in defaults):
+
+    {
+        "profile": "example_rates",
+        "landmark_xy": 1.6,
+        "landmark_theta": 0.00000017,
+        "motion_velocity_xy": 4.0,
+        "motion_velocity_theta": 4.0,
+        "motion_acceleration_xy": 40.0,
+        "motion_acceleration_theta": 40.0
+    }
+
+Exactly these keys are required. profile must be a string. All six rates must be
+finite, non-negative JSON numbers; zero disables the corresponding correction.
+Strings and booleans are not accepted as rates.
+
+Distance-precision modifiers JSON structure:
+
+    {
+        "enabled": true,
+        "position_ref_cm": 600.0,
+        "position_min_factor": 0.15,
+        "angle_ref_cm": 600.0,
+        "angle_min_factor": 0.15
+    }
+
+Exactly these keys are required, including when enabled is false. enabled must
+be a JSON boolean (true/false). Reference distances must be finite positive JSON
+numbers in centimeters; minimum factors must be finite JSON numbers in [0, 1].
+Strings and booleans are not accepted as numerical settings.
+
+Example calls (replace these arbitrary paths with your own):
+
+    core.init_landmarks_from_json("my_config/field.json")
+    core.init_learning_rates_from_json("my_config/rates.json")
+    core.init_distance_precision_modifiers_from_json("my_config/precision.json")
+
+JSON uses lowercase true/false and does not support comments. File errors propagate
+as OSError subclasses (such as FileNotFoundError), malformed JSON raises
+json.JSONDecodeError, and invalid configuration raises ValueError from the original
+init. These failures leave the active configuration unchanged. Files are not
+watched or reloaded automatically; call the wrapper again to apply a change.
 
 
 Request schema
