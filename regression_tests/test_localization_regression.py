@@ -70,7 +70,7 @@ def profile_for_case(scenario):
         recognition = "unique" if scenario["association"] == "Unique ID" else "ambiguous"
         if name in {"9+1clo", "9+1far"}:
             distance = "close" if name == "9+1clo" else "far"
-            name = f"9 {recognition} +1 orientation {distance}"
+            name = f"9 {recognition} +1 pose {distance}"
         else:
             name += " " + recognition
     return sim.landmark_scenario_profile_by_name(name)
@@ -366,9 +366,11 @@ class LandmarkMapTests(unittest.TestCase):
                              ball={"x_cm": 0, "y_cm": 0}, demo_state={}, path_random_state=None)
                 result = sim.export_paper_lm_dataset(setup, lambda experiment: None, duration_s=0.05)
                 metadata = json.loads(Path(result["json_path"]).read_text(encoding="utf-8"))
-                self.assertEqual(len(metadata["landmark_profiles"]), 6 if mode == "Unique ID" else 5)
+                self.assertEqual(len(metadata["landmark_profiles"]), 8 if mode == "Unique ID" else 7)
                 self.assertTrue(all(sim.landmark_profile_association_name(profile) == ("Unique names" if mode == "Unique ID" else "Repeated names") and "landmarks" in profile
                                     for profile in metadata["landmark_profiles"]))
+                self.assertTrue(all(row["type"] == "pose" for profile in metadata["landmark_profiles"]
+                                    for row in profile["landmarks"]))
                 with open(result["csv_path"], newline="", encoding="utf-8") as stream:
                     rows = list(csv.DictReader(stream))
                 self.assertEqual(len(rows), 3 * len(metadata["landmark_profiles"]))
@@ -519,21 +521,12 @@ class LocalizationRegressionTests(unittest.TestCase):
             self.assertEqual(actual, expected, path)
 
     def assert_scenario_result(self, case, result):
-        position_only_references = {"gated_near_poster": "gated_symmetric_9", "gated_far_poster": "gated_near_9"}
-        if case["name"] in position_only_references:
-            # Intentional step-4 change: posters no longer contribute to tracking.
-            # Compare numbers to the already frozen equivalent nine-landmark case.
-            reference = next(item for item in self.data["scenarios"]
-                             if item["name"] == position_only_references[case["name"]])["expected"]
-            for key in ("outcome", "steps", "trace"):
-                self.assert_close(result[key], reference[key], f"{case['name']}.{key}")
-        else:
-            expected = deepcopy(case["expected"])
-            family = profile_for_case(case)["name"].replace(" ambiguous", " unique")
-            labels = {row["name"] for row in sim.landmark_scenario_profile_by_name(family)["landmarks"]}
-            for checkpoint in expected["checkpoints"]:
-                checkpoint["y_hat"] = {key: row for key, row in checkpoint["y_hat"].items() if key in labels}
-            self.assert_close(result, expected)
+        expected = deepcopy(case["expected"])
+        family = profile_for_case(case)["name"].replace(" ambiguous", " unique")
+        labels = {row["name"] for row in sim.landmark_scenario_profile_by_name(family)["landmarks"]}
+        for checkpoint in expected["checkpoints"]:
+            checkpoint["y_hat"] = {key: row for key, row in checkpoint["y_hat"].items() if key in labels}
+        self.assert_close(result, expected)
 
     def test_saved_observations_match_current_simulator(self):
         # Compare the split settings to the unchanged historical scalar settings.
@@ -595,29 +588,37 @@ class LocalizationRegressionTests(unittest.TestCase):
 
 class OrientationTrackingTests(unittest.TestCase):
     def test_orientation_observations_do_not_change_state_or_free_energy(self):
-        for module in (core,):
-            for mode in ("Gated nearest", "Unique ID"):
-                with self.subTest(module=module.__name__, mode=mode), configured(module, dict(association=mode, profile="9+1clo")):
-                    actual = module.make_robot_gc_state(200, -100, 0.25)
-                    belief = module.make_robot_gc_state(220, -115, 0.3)
-                    positions, orientations = [], []
-                    for prediction in module.landmarks_fcs_2_rcs(actual, module.LANDMARKS):
-                        obs = {key: value for key, value in prediction.items() if key not in {"id", "angle_rad"}}
-                        obs["obs_id"] = prediction["id"]
-                        target = positions if module.LANDMARK_METADATA[prediction["id"]]["type"] == "pose" else orientations
-                        target.append(obs)
+        profile = sim.landmark_scenario_profile_by_name("9 ambiguous +1 orientation far")
+        pose_profile = sim.landmark_scenario_profile_by_name("9 ambiguous +1 pose far")
+        expected = deepcopy(pose_profile["landmarks"])
+        expected[-1]["type"] = "orientation"
+        self.assertEqual(profile["landmarks"], expected)
+        for orientation_row, pose_row in zip(profile["landmarks"], pose_profile["landmarks"]):
+            self.assertIsNot(orientation_row, pose_row)
+        with configured(core, dict(association="Gated nearest", profile=profile["name"])):
+            actual = core.make_robot_gc_state(200, -100, 0.25)
+            belief = core.make_robot_gc_state(220, -115, 0.3)
+            positions, orientations = [], []
+            for prediction in core.landmarks_fcs_2_rcs(actual, core.LANDMARKS):
+                obs = {key: value for key, value in prediction.items() if key not in {"id", "angle_rad"}}
+                obs["obs_id"] = prediction["id"]
+                target = positions if core.LANDMARK_METADATA[prediction["id"]]["type"] == "pose" else orientations
+                target.append(obs)
+            self.assertEqual(len(orientations), 1)
 
-                    def step(observations):
-                        return module.step_core(dict(timestamp="2026-10-27T00:00:00.025Z",
-                                                     belief_fcs_gc=belief, landmark_observations_rcs=observations,
-                                                     motion_observation=None, algorithm_name="landmark only", step_dt_s=0.025))
+            def step(observations):
+                return core.step_core(dict(timestamp="2026-10-27T00:00:00.025Z",
+                                           belief_fcs_gc=belief, landmark_observations_rcs=observations,
+                                           motion_observation=None, algorithm_name="landmark only", step_dt_s=0.025))
 
-                    orientation_only = step(orientations)
-                    self.assertEqual(orientation_only["belief_fcs_gc"], step([])["belief_fcs_gc"])
-                    self.assertEqual(orientation_only["diagnostics"]["free_energy"], 0)
-                    position_only, mixed = step(positions), step(positions + orientations)
-                    self.assertEqual(mixed["belief_fcs_gc"], position_only["belief_fcs_gc"])
-                    self.assertEqual(mixed["diagnostics"]["free_energy"], position_only["diagnostics"]["free_energy"])
+            orientation_only = step(orientations)
+            self.assertEqual(orientation_only["belief_fcs_gc"], step([])["belief_fcs_gc"])
+            self.assertEqual(orientation_only["diagnostics"]["free_energy"], 0)
+            position_only, mixed = step(positions), step(positions + orientations)
+            self.assertEqual(mixed["belief_fcs_gc"], position_only["belief_fcs_gc"])
+            self.assertEqual(mixed["diagnostics"]["free_energy"], position_only["diagnostics"]["free_energy"])
+            skipped = next(term for term in mixed["diagnostics"]["landmark_terms"] if term["obs_id"] == orientations[0]["obs_id"])
+            self.assertEqual(skipped["skip_reason"], "orientation_landmark")
 
     def test_type_controls_filtering_instead_of_poster_names(self):
         for module in (core,):
@@ -632,13 +633,14 @@ class OrientationTrackingTests(unittest.TestCase):
                 self.assertEqual(belief, original)
                 self.assertEqual(energy, 0)
 
-    def test_one_step_analysis_excludes_orientation_contributions(self):
+    def test_one_step_analysis_includes_pose_poster_contributions(self):
         for mode in ("Gated nearest", "Unique ID"):
             with self.subTest(mode=mode), configured(sim, dict(association=mode, profile="9+1clo")):
                 actual, belief = sim.make_robot_gc_state(200, -100, 0.25), sim.make_robot_gc_state(220, -115, 0.3)
                 analysis = sim.landmark_analysis_data(actual, belief)
                 self.assertTrue(any(obs["name"] == "poster1" for obs in analysis["y_obs"].values()))
                 self.assertTrue(analysis["details"])
+                self.assertTrue(any(detail["name"] == "poster1" for detail in analysis["details"]))
                 self.assertTrue(all(sim.active_landmark_scenario_profile()["landmarks"][int(detail["id"])]["type"] == "pose"
                                     for detail in analysis["details"]))
                 diagnostics = sim.simulation_step_from_observations(

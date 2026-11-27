@@ -109,9 +109,9 @@ class ConvergenceSymmetryTests(unittest.TestCase):
 
 class PosterLandmarkTests(unittest.TestCase):
     def test_far_profile_uses_only_its_distinct_poster(self):
-        profile = sim.landmark_scenario_profile_by_name("9 ambiguous +1 orientation far")
+        profile = sim.landmark_scenario_profile_by_name("9 ambiguous +1 pose far")
         self.assertEqual(len(profile["landmarks"]), 10)
-        self.assertEqual(profile["landmarks"][-1], dict(name="poster2", type="orientation", x_cm=4900.0, y_cm=300.0))
+        self.assertEqual(profile["landmarks"][-1], dict(name="poster2", type="pose", x_cm=4900.0, y_cm=300.0))
         with patch.multiple(sim, ACTIVE_LANDMARK_SCENARIO_PROFILE_NAME=profile["name"],
                             NOISE_ENABLED=False, VIEWING_ANGLE_ENABLED=False,
                             LANDMARK_DROPOUT_ENABLED=False, LANDMARK_OBSTRUCTION_ENABLED=False):
@@ -127,7 +127,7 @@ class PosterLandmarkTests(unittest.TestCase):
             self.assertEqual(association["candidate_id"], "9")
 
     def test_poster_profile_and_standalone_map_agree(self):
-        with patch.object(sim, "ACTIVE_LANDMARK_SCENARIO_PROFILE_NAME", "9 ambiguous +1 orientation close"):
+        with patch.object(sim, "ACTIVE_LANDMARK_SCENARIO_PROFILE_NAME", "9 ambiguous +1 pose close"):
             sim.ensure_simulation_core_configuration()
             self.assertEqual(core.LANDMARK_MAP, sim.active_landmark_scenario_profile()["landmarks"])
             self.assertEqual(core.LANDMARKS["9"], (1200.0, 300.0))
@@ -136,7 +136,7 @@ class PosterLandmarkTests(unittest.TestCase):
     def test_poster_is_asymmetric_and_respects_field_of_view(self):
         actual = sim.make_robot_gc_state(200, -100, 0.25)
         mirrored = sim.make_robot_gc_state(-200, 100, 0.25 - math.pi)
-        with patch.multiple(sim, ACTIVE_LANDMARK_SCENARIO_PROFILE_NAME="9 ambiguous +1 orientation close",
+        with patch.multiple(sim, ACTIVE_LANDMARK_SCENARIO_PROFILE_NAME="9 ambiguous +1 pose close",
                             NOISE_ENABLED=False, VIEWING_ANGLE_ENABLED=False,
                             LANDMARK_DROPOUT_ENABLED=False, LANDMARK_OBSTRUCTION_ENABLED=False):
             observations = sim.simulation_sense_landmarks(actual, sim.active_simulation_landmarks())
@@ -154,13 +154,16 @@ class PosterLandmarkTests(unittest.TestCase):
                 self.assertEqual(len(sim.simulation_sense_landmarks(facing, poster_map)), 1)
                 self.assertEqual(sim.simulation_sense_landmarks(away, poster_map), [])
 
-    def test_orientation_posters_do_not_displace_symmetric_tracking_belief(self):
+    def test_poster_type_controls_symmetric_tracking_belief(self):
         with patch.multiple(sim, DT=0.025, LR_XY=1.6, LR_ANGLE=sim.DEFAULT_ANGLE_LR * 0.8,
                             NOISE_ENABLED=False, VIEWING_ANGLE_ENABLED=False,
                             LANDMARK_DROPOUT_ENABLED=False, LANDMARK_OBSTRUCTION_ENABLED=False,
                             PRECISION_DISTANCE_MODIFIER_ENABLED=True,
                             ACTIVE_LANDMARK_SCENARIO_PROFILE_NAME="9 ambiguous"):
-            for profile, stays_symmetrical in (("9 ambiguous", True), ("9 ambiguous +1 orientation close", True), ("9 ambiguous +1 orientation far", True)):
+            for profile, stays_symmetrical in (("9 ambiguous", True),
+                                               ("9 ambiguous +1 pose close", False),
+                                               ("9 ambiguous +1 pose far", False),
+                                               ("9 ambiguous +1 orientation far", True)):
                 with self.subTest(profile=profile), patch.object(sim, "ACTIVE_LANDMARK_SCENARIO_PROFILE_NAME", profile):
                     robots = {
                         "actual": sim.make_robot_gc_state(200.0, -100.0, 0.25),

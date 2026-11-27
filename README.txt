@@ -90,11 +90,13 @@ python ".\brain_inspired_localization_simulator.py"
   or clicking outside the field to apply. Reference distances must be positive;
   minimum factors must be between 0 and 1. Invalid edits restore the prior value.
 - Use `LM PROFILE` to select a complete setup from the simulator, e.g.
-  `9 unique`, `9 ambiguous`, `2 ambiguous` or `9 unique +1 orientation far`.
+  `9 unique`, `9 ambiguous`, `2 ambiguous` or `9 unique +1 pose far`.
   The list includes 1/2/3/5/9-point setups and 9+1 near/far setups for both modes.
-  Near/far orientation cues are at (1200, 300) and (4900, 300) FCS cm.
+  Near/far posters are at (1200, 300) and (4900, 300) FCS cm.
   Names, types and coordinates are supplied directly by the selected profile;
-  normal tracking still ignores orientation landmarks.
+  Pose profiles use the posters in tracking. The separate
+  `9 ambiguous +1 orientation far` profile marks its poster as orientation,
+  which normal tracking ignores.
 - Use `STEP 1`, `STEP 100`, or `STEP 2000` to run an inference experiment.
 - For motion algorithms, the selected demo path plays for the chosen number of
   steps and the data is stored for the report.

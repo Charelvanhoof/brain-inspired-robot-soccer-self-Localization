@@ -29,13 +29,15 @@ normalize historical input/output field names for comparison. The frozen measure
 and expected numeric results are not regenerated. Test-only adapters translate
 old observation IDs/profile names and compare predictions only for points in
 the selected profile; there is no legacy table in the application configuration.
-The step-4 exclusion of orientation landmarks intentionally changes only the
-two poster scenarios:
-their tracking states and energies are now checked against the equivalent
-already-frozen nine-landmark scenarios. The remaining 14 scenarios continue
-to match their original numerical results, with prediction metadata projected
-onto the selected profile's own map points. Original poster results remain in
-the baseline for historical comparison, without silently overwriting them.
+Historical poster scenarios now select the renamed `+1 pose` profiles and
+compare directly against their original frozen results, including 549-step
+near-poster and 70-step far-poster convergence. All 16 scenarios retain their
+original numerical reference, with prediction metadata projected onto the
+selected profile's own map points. The baseline file is unchanged.
+Two dedicated tests use `9 ambiguous +1 orientation far` to verify that the
+orientation poster contributes neither state corrections nor free energy and
+preserves the symmetric tracking solution. Pose-poster tests verify that pose
+landmarks participate in tracking and displace that symmetric solution.
 
 At steps 1, 5, 20, 100, 300 and the final step (when reached), compare generalized
 coordinates, motion/landmark/total free energy, actual association decisions,

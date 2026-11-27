@@ -435,7 +435,6 @@ class CoreInterfaceTests(unittest.TestCase):
         from regression_tests import test_localization_regression as regression
         data = json.loads(regression.BASELINE.read_text(encoding="utf-8"))
         compare = regression.LocalizationRegressionTests().assert_close
-        references = {"gated_near_poster": "gated_symmetric_9", "gated_far_poster": "gated_near_9"}
         for case in data["scenarios"]:
             with self.subTest(case=case["name"]):
                 mapped = regression.profile_for_case(case)["landmarks"]
@@ -450,7 +449,7 @@ class CoreInterfaceTests(unittest.TestCase):
                 core.init_landmarks({"profile": profile["name"], "landmarks": profile["landmarks"]})
                 for name, value in settings.items():
                     setattr(core, name, value)
-                reference = next(row for row in data["scenarios"] if row["name"] == references.get(case["name"], case["name"]))["expected"]
+                reference = case["expected"]
                 checkpoints = {row["step"]: row for row in reference["trace"]}
                 belief = deepcopy(case["initial_belief"])
                 frames = (frame for frame in case["frames"] for _ in range(frame["repeat"]))
